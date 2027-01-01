@@ -73,6 +73,7 @@ bool Radio::setFrequency(uint16_t frequency) {
         if (readRegister(REG_STATUS, status) && (status & STATUS_STC)) {
             if (!writeRegister(REG_CHANNEL, channelWord)) return false;
             frequency_ = frequency;
+            rdsDecoder_.reset();
             return true;
         }
         delay(5);
@@ -136,6 +137,7 @@ SeekResult Radio::pollSeek() {
         Config::FM_REGISTER_BASE + channel * Config::FM_STEP
     );
     if (!cancelSeek()) return SeekResult::Error;
+    rdsDecoder_.reset();
     return bandLimit ? SeekResult::BandLimit : SeekResult::Found;
 }
 
