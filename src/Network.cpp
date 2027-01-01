@@ -118,7 +118,18 @@ async function refresh(){
     document.getElementById('vol').value=s.volume;
     document.getElementById('tune').value=s.frequency;
     const list=await api('/api/v1/stations');
-    document.getElementById('stations').innerHTML=list.stations.length?list.stations.map(x=>'<div class="station"><span>'+(x.name||'FM')+' · '+x.frequency_mhz+'</span><span>'+x.rssi+'</span></div>').join(''):'<span class="muted">No scan results yet</span>';
+    const container=document.getElementById('stations');
+    container.replaceChildren();
+    if(!list.stations.length){
+      const empty=document.createElement('span');empty.className='muted';empty.textContent='No scan results yet';container.appendChild(empty);
+    }else{
+      for(const x of list.stations){
+        const row=document.createElement('div');row.className='station';
+        const label=document.createElement('span');label.textContent=(x.name||'FM')+' · '+x.frequency_mhz;
+        const signal=document.createElement('span');signal.textContent=String(x.rssi);
+        row.append(label,signal);container.appendChild(row);
+      }
+    }
   }catch(e){document.getElementById('network').textContent='OFFLINE';}
 }
 refresh();setInterval(refresh,2000);
@@ -235,7 +246,10 @@ bool Network::startServices() {
         Serial.println("[NETWORK] Failed to allocate HTTP server.");
         return false;
     }
-    registerRoutes();
+    if (!routesRegistered_) {
+        registerRoutes();
+        routesRegistered_ = true;
+    }
     server_->begin();
     started_ = true;
     Serial.printf("[NETWORK] Dashboard: http://%s/\n",
