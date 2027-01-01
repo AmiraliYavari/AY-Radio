@@ -2,6 +2,8 @@
 
 #include <cstdio>
 
+#include <cstdio>
+
 bool Storage::begin() {
     available_ = preferences_.begin("ay-radio", false);
     return available_;
