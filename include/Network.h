@@ -47,5 +47,6 @@ private:
 
     uint32_t lastReconnectAt_ = 0;
     bool started_ = false;
+    bool routesRegistered_ = false;
     bool autoScanRequested_ = false;
 };
