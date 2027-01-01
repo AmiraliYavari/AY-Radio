@@ -114,14 +114,14 @@ void startAutoScan() {
         return;
     }
 
-    settings.favoriteCount = 0;
-    for (uint8_t i = 0; i < Config::MAX_FAVORITES; ++i) {
-        settings.favorites[i] = 0;
-    }
-
     if (!radio.startSeek(true, true)) {
         showMessage("SCAN COULD NOT START");
         return;
+    }
+
+    settings.favoriteCount = 0;
+    for (uint8_t i = 0; i < Config::MAX_FAVORITES; ++i) {
+        settings.favorites[i] = 0;
     }
 
     autoScanActive = true;
@@ -166,7 +166,7 @@ void handleSeekResult() {
 
             if (!radio.startSeek(true, true)) {
                 autoScanActive = false;
-                scheduleSettingsSave();
+                updateSavedFrequency();
                 showMessage("SCAN RESTART FAILED");
             }
             return;
