@@ -26,4 +26,5 @@ private:
     RdsData data_;
     bool textFlagValid_ = false;
     uint8_t textFlag_ = 0;
+    uint8_t stationNameSegments_ = 0;
 };
