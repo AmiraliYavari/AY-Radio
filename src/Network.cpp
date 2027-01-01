@@ -57,7 +57,7 @@ button,input,select{background:#1b2431;color:#f4f6fb;border:1px solid #344155;bo
 button{cursor:pointer}button.primary{background:#314b72;border-color:#587db1}
 input[type=number]{width:130px} .stat{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
 .stat div{background:#0d121a;border-radius:10px;padding:12px}.stat b{display:block;font-size:18px;margin-top:6px}
-#stations{display:grid;gap:8px}.station{display:flex;justify-content:space-between;padding:10px;background:#0d121a;border-radius:9px}
+#stations{display:grid;gap:8px}.station{display:flex;justify-content:space-between;align-items:center;width:100%;padding:10px;background:#0d121a;border-radius:9px;text-align:left}
 </style>
 </head>
 <body>
@@ -90,6 +90,21 @@ input[type=number]{width:130px} .stat{display:grid;grid-template-columns:repeat(
   </div>
 </section>
 <section class="panel">
+  <h3>Alarm &amp; Sleep</h3>
+  <div class="row">
+    <label><input id="alarmEnabled" type="checkbox"> Enable alarm</label>
+    <input id="alarmHour" type="number" min="0" max="23" value="7" aria-label="Alarm hour">
+    <input id="alarmMinute" type="number" min="0" max="59" value="0" aria-label="Alarm minute">
+    <input id="alarmFrequency" type="number" min="8750" max="10800" step="10" value="9950" aria-label="Alarm frequency">
+    <button onclick="saveAlarm()">Save alarm</button>
+  </div>
+  <div class="row">
+    <input id="sleepMinutes" type="number" min="0" max="720" value="0" aria-label="Sleep timer minutes">
+    <button onclick="setSleep()">Set sleep timer</button>
+    <span class="muted" id="sleepStatus">Sleep timer off</span>
+  </div>
+</section>
+<section class="panel">
   <h3>Scanned stations</h3><div id="stations"><span class="muted">No scan results yet</span></div>
 </section>
 <script>
@@ -104,6 +119,21 @@ async function volume(value){try{await api('/api/v1/audio/volume','POST','level=
 async function mute(){try{await api('/api/v1/audio/mute','POST','toggle=1');refresh()}catch(e){alert(e.message)}}
 async function sourceChange(value){try{await api('/api/v1/audio/source','POST','source='+value)}catch(e){alert(e.message)}}
 async function saveFavorite(){try{await api('/api/v1/favorites/add','POST');alert('Saved')}catch(e){alert(e.message)}}
+async function saveAlarm(){
+  const q=new URLSearchParams({
+    enabled:String(document.getElementById('alarmEnabled').checked),
+    hour:document.getElementById('alarmHour').value,
+    minute:document.getElementById('alarmMinute').value,
+    frequency:document.getElementById('alarmFrequency').value
+  });
+  try{await api('/api/v1/alarm','POST',q.toString());refresh()}catch(e){alert(e.message)}
+}
+async function setSleep(){
+  try{
+    await api('/api/v1/sleep','POST','minutes='+encodeURIComponent(document.getElementById('sleepMinutes').value));
+    refresh();
+  }catch(e){alert(e.message)}
+}
 async function refresh(){
   try{
     const s=await api('/api/v1/status');
@@ -117,6 +147,11 @@ async function refresh(){
     document.getElementById('source').value=s.audio_source;
     document.getElementById('vol').value=s.volume;
     document.getElementById('tune').value=s.frequency;
+    if(document.activeElement.id!=='alarmEnabled')document.getElementById('alarmEnabled').checked=s.alarm_enabled;
+    if(document.activeElement.id!=='alarmHour')document.getElementById('alarmHour').value=s.alarm_hour;
+    if(document.activeElement.id!=='alarmMinute')document.getElementById('alarmMinute').value=s.alarm_minute;
+    if(document.activeElement.id!=='alarmFrequency')document.getElementById('alarmFrequency').value=s.alarm_frequency;
+    document.getElementById('sleepStatus').textContent=s.sleep_remaining>0?'Sleep in '+Math.ceil(s.sleep_remaining/60)+' min':'Sleep timer off';
     const list=await api('/api/v1/stations');
     const container=document.getElementById('stations');
     container.replaceChildren();
@@ -124,10 +159,12 @@ async function refresh(){
       const empty=document.createElement('span');empty.className='muted';empty.textContent='No scan results yet';container.appendChild(empty);
     }else{
       for(const x of list.stations){
-        const row=document.createElement('div');row.className='station';
+        const row=document.createElement('button');row.type='button';row.className='station';
         const label=document.createElement('span');label.textContent=(x.name||'FM')+' · '+x.frequency_mhz;
-        const signal=document.createElement('span');signal.textContent=String(x.rssi);
-        row.append(label,signal);container.appendChild(row);
+        const signal=document.createElement('span');signal.textContent='RSSI '+String(x.rssi);
+        row.append(label,signal);
+        row.addEventListener('click',async()=>{try{await api('/api/v1/radio/tune','POST','frequency='+x.frequency);refresh()}catch(e){alert(e.message)}});
+        container.appendChild(row);
       }
     }
   }catch(e){document.getElementById('network').textContent='OFFLINE';}
@@ -309,7 +346,11 @@ void Network::sendStatus() {
     json += "\"ip\":\"" + WiFi.localIP().toString() + "\",";
     json += "\"time\":\"" + String(timeText) + "\",";
     json += "\"time_valid\":" + String(clock_->isTimeValid() ? "true" : "false") + ",";
-    json += "\"sleep_remaining\":" + String(clock_->sleepRemainingSeconds());
+    json += "\"sleep_remaining\":" + String(clock_->sleepRemainingSeconds()) + ",";
+    json += "\"alarm_enabled\":" + String(settings_->alarmEnabled ? "true" : "false") + ",";
+    json += "\"alarm_hour\":" + String(settings_->alarmHour) + ",";
+    json += "\"alarm_minute\":" + String(settings_->alarmMinute) + ",";
+    json += "\"alarm_frequency\":" + String(settings_->alarmFrequency);
     json += "}";
     server_->send(200, "application/json", json);
 }
