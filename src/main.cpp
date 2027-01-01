@@ -9,7 +9,7 @@
 #include "Controls.h"
 #include "Display.h"
 #include "I2CBus.h"
-#include "Network.h"
+#include "RadioNetwork.h"
 #include "Radio.h"
 #include "StationManager.h"
 #include "Storage.h"
