@@ -2,6 +2,7 @@
 
 #include <Arduino.h>
 #include "Audio.h"
+#include "Rds.h"
 
 enum class SeekResult : uint8_t {
     Idle,
@@ -13,8 +14,8 @@ enum class SeekResult : uint8_t {
 };
 
 struct RadioStatus {
-    uint16_t frequency = 0; // 10 kHz units (9950 = 99.50 MHz)
-    uint8_t rssi = 0;        // Relative 7-bit RSSI value, not dBm.
+    uint16_t frequency = 0;
+    uint8_t rssi = 0;
     bool stereo = false;
     bool stationValid = false;
     bool seeking = false;
@@ -34,6 +35,8 @@ public:
     bool isSeeking() const { return seeking_; }
 
     bool readStatus(RadioStatus& status);
+    bool pollRds();
+    const RdsData& rdsData() const { return rdsDecoder_.data(); }
     uint16_t frequency() const { return frequency_; }
 
     void setOutputVolume(uint8_t volume) override;
@@ -53,6 +56,7 @@ private:
     static constexpr uint16_t POWER_DHIZ = 1U << 15;
     static constexpr uint16_t POWER_DMUTE = 1U << 14;
     static constexpr uint16_t POWER_MONO = 1U << 13;
+    static constexpr uint16_t POWER_RDS_ENABLE = 1U << 3;
     static constexpr uint16_t POWER_SEEKUP = 1U << 9;
     static constexpr uint16_t POWER_SEEK = 1U << 8;
     static constexpr uint16_t POWER_SKMODE = 1U << 7;
@@ -62,6 +66,7 @@ private:
     static constexpr uint16_t STATUS_STC = 1U << 14;
     static constexpr uint16_t STATUS_SFBL = 1U << 13;
     static constexpr uint16_t STATUS_STEREO = 1U << 10;
+    static constexpr uint16_t STATUS_RDS_READY = 1U << 15;
     static constexpr uint16_t STATUS_CHANNEL_MASK = 0x03FF;
     static constexpr uint16_t RSSI_MASK = 0xFE00;
     static constexpr uint16_t FM_TRUE = 1U << 8;
@@ -72,4 +77,5 @@ private:
     uint32_t seekStartedAt_ = 0;
     bool ready_ = false;
     bool seeking_ = false;
+    RdsDecoder rdsDecoder_;
 };

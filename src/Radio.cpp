@@ -6,24 +6,16 @@
 bool Radio::begin(uint16_t initialFrequency) {
     ready_ = false;
     seeking_ = false;
+    rdsDecoder_.reset();
 
-    // RDA5807M direct-register access uses the 7-bit address 0x11.
     powerConfig_ = POWER_DHIZ | POWER_DMUTE | POWER_ENABLE;
-    if (Config::RADIO_FORCE_MONO) {
-        powerConfig_ |= POWER_MONO;
-    }
+    if (Config::RADIO_FORCE_MONO) powerConfig_ |= POWER_MONO;
+    if (Config::ENABLE_RDS) powerConfig_ |= POWER_RDS_ENABLE;
+    if (!writeRegister(REG_POWERCFG, powerConfig_)) return false;
 
-    if (!writeRegister(REG_POWERCFG, powerConfig_)) {
-        return false;
-    }
-
-    delay(100); // Allow the tuner reference oscillator to stabilize.
-
-    // INT_MODE=0, SEEKTH=8, LNA_PORT_SEL=2 (LNA input P), volume=0.
-    systemConfig2_ = 0x0880;
-    if (!writeRegister(REG_SYSCONFIG2, systemConfig2_)) {
-        return false;
-    }
+    delay(100);
+    systemConfig2_ = 0x0880; // INT_MODE=0, SEEKTH=8, LNA=P, volume=0.
+    if (!writeRegister(REG_SYSCONFIG2, systemConfig2_)) return false;
 
     ready_ = true;
     if (!setFrequency(initialFrequency)) {
@@ -44,18 +36,14 @@ bool Radio::writeRegister(uint8_t reg, uint16_t value) {
 bool Radio::readRegister(uint8_t reg, uint16_t& value) {
     Wire.beginTransmission(Config::ADDR_RDA_RANDOM);
     Wire.write(reg);
-    if (Wire.endTransmission(false) != 0) {
-        return false;
-    }
+    if (Wire.endTransmission(false) != 0) return false;
 
     const uint8_t received = Wire.requestFrom(
         static_cast<uint8_t>(Config::ADDR_RDA_RANDOM),
         static_cast<uint8_t>(2)
     );
     if (received != 2 || Wire.available() < 2) {
-        while (Wire.available()) {
-            Wire.read();
-        }
+        while (Wire.available()) Wire.read();
         return false;
     }
 
@@ -69,80 +57,54 @@ bool Radio::setFrequency(uint16_t frequency) {
     if (!ready_ ||
         frequency < Config::FM_MIN_FREQUENCY ||
         frequency > Config::FM_MAX_FREQUENCY ||
-        ((frequency - Config::FM_REGISTER_BASE) % Config::FM_STEP) != 0) {
-        return false;
-    }
+        ((frequency - Config::FM_REGISTER_BASE) % Config::FM_STEP) != 0) return false;
 
-    if (seeking_ && !cancelSeek()) {
-        return false;
-    }
+    if (seeking_ && !cancelSeek()) return false;
 
     const uint16_t channel = static_cast<uint16_t>(
         (frequency - Config::FM_REGISTER_BASE) / Config::FM_STEP
     );
     const uint16_t channelWord = static_cast<uint16_t>(channel << 6);
-
-    if (!writeRegister(REG_CHANNEL, channelWord | CHANNEL_TUNE)) {
-        return false;
-    }
+    if (!writeRegister(REG_CHANNEL, channelWord | CHANNEL_TUNE)) return false;
 
     const uint32_t startedAt = millis();
     while (millis() - startedAt < Config::RADIO_TUNE_TIMEOUT_MS) {
         uint16_t status = 0;
         if (readRegister(REG_STATUS, status) && (status & STATUS_STC)) {
-            if (!writeRegister(REG_CHANNEL, channelWord)) {
-                return false;
-            }
+            if (!writeRegister(REG_CHANNEL, channelWord)) return false;
             frequency_ = frequency;
+            rdsDecoder_.reset();
             return true;
         }
         delay(5);
     }
 
-    // Leave the chip in a defined state after a timeout.
     writeRegister(REG_CHANNEL, channelWord);
     return false;
 }
 
 bool Radio::stepFrequency(bool upward) {
-    if (!ready_) {
-        return false;
-    }
-
-    uint16_t next = frequency_;
-    if (upward) {
-        next = (frequency_ >= Config::FM_MAX_FREQUENCY)
+    if (!ready_) return false;
+    const uint16_t next = upward
+        ? (frequency_ >= Config::FM_MAX_FREQUENCY
             ? Config::FM_MIN_FREQUENCY
-            : static_cast<uint16_t>(frequency_ + Config::FM_STEP);
-    } else {
-        next = (frequency_ <= Config::FM_MIN_FREQUENCY)
+            : static_cast<uint16_t>(frequency_ + Config::FM_STEP))
+        : (frequency_ <= Config::FM_MIN_FREQUENCY
             ? Config::FM_MAX_FREQUENCY
-            : static_cast<uint16_t>(frequency_ - Config::FM_STEP);
-    }
+            : static_cast<uint16_t>(frequency_ - Config::FM_STEP));
     return setFrequency(next);
 }
 
 bool Radio::startSeek(bool upward, bool stopAtBandEdge) {
-    if (!ready_ || seeking_) {
-        return false;
-    }
-
-    powerConfig_ &= static_cast<uint16_t>(
-        ~(POWER_SEEK | POWER_SEEKUP | POWER_SKMODE)
-    );
-    if (upward) {
-        powerConfig_ |= POWER_SEEKUP;
-    }
-    if (stopAtBandEdge) {
-        powerConfig_ |= POWER_SKMODE;
-    }
+    if (!ready_ || seeking_) return false;
+    powerConfig_ &= static_cast<uint16_t>(~(POWER_SEEK | POWER_SEEKUP | POWER_SKMODE));
+    if (upward) powerConfig_ |= POWER_SEEKUP;
+    if (stopAtBandEdge) powerConfig_ |= POWER_SKMODE;
     powerConfig_ |= POWER_SEEK;
-
     if (!writeRegister(REG_POWERCFG, powerConfig_)) {
         powerConfig_ &= static_cast<uint16_t>(~POWER_SEEK);
         return false;
     }
-
     seeking_ = true;
     seekStartedAt_ = millis();
     return true;
@@ -155,53 +117,36 @@ bool Radio::cancelSeek() {
 }
 
 void Radio::stopSeek() {
-    if (seeking_) {
-        cancelSeek();
-    }
+    if (seeking_) cancelSeek();
 }
 
 SeekResult Radio::pollSeek() {
-    if (!seeking_) {
-        return SeekResult::Idle;
-    }
-
+    if (!seeking_) return SeekResult::Idle;
     if (millis() - seekStartedAt_ >= Config::RADIO_SEEK_TIMEOUT_MS) {
         cancelSeek();
         return SeekResult::Timeout;
     }
 
     uint16_t status = 0;
-    if (!readRegister(REG_STATUS, status)) {
-        return SeekResult::Error;
-    }
-    if ((status & STATUS_STC) == 0) {
-        return SeekResult::Pending;
-    }
+    if (!readRegister(REG_STATUS, status)) return SeekResult::Error;
+    if ((status & STATUS_STC) == 0) return SeekResult::Pending;
 
     const bool bandLimit = (status & STATUS_SFBL) != 0;
     const uint16_t channel = status & STATUS_CHANNEL_MASK;
     frequency_ = static_cast<uint16_t>(
         Config::FM_REGISTER_BASE + channel * Config::FM_STEP
     );
-
-    if (!cancelSeek()) {
-        return SeekResult::Error;
-    }
-
+    if (!cancelSeek()) return SeekResult::Error;
+    rdsDecoder_.reset();
     return bandLimit ? SeekResult::BandLimit : SeekResult::Found;
 }
 
 bool Radio::readStatus(RadioStatus& status) {
-    if (!ready_) {
-        return false;
-    }
-
+    if (!ready_) return false;
     uint16_t channelStatus = 0;
     uint16_t rssiStatus = 0;
     if (!readRegister(REG_STATUS, channelStatus) ||
-        !readRegister(REG_STATUS_RSSI, rssiStatus)) {
-        return false;
-    }
+        !readRegister(REG_STATUS_RSSI, rssiStatus)) return false;
 
     const uint16_t channel = channelStatus & STATUS_CHANNEL_MASK;
     status.frequency = static_cast<uint16_t>(
@@ -214,14 +159,36 @@ bool Radio::readStatus(RadioStatus& status) {
     return true;
 }
 
-void Radio::setOutputVolume(uint8_t volume) {
-    if (!ready_) {
-        return;
-    }
-    if (volume > 15) {
-        volume = 15;
+bool Radio::pollRds() {
+    if (!ready_ || !Config::ENABLE_RDS) return false;
+
+    const uint8_t received = Wire.requestFrom(
+        static_cast<uint8_t>(Config::ADDR_RDA_SEQUENTIAL),
+        static_cast<uint8_t>(12)
+    );
+    if (received != 12 || Wire.available() < 12) {
+        while (Wire.available()) Wire.read();
+        return false;
     }
 
+    uint16_t registers[6] = {};
+    for (uint8_t index = 0; index < 6; ++index) {
+        const uint8_t highByte = static_cast<uint8_t>(Wire.read());
+        const uint8_t lowByte = static_cast<uint8_t>(Wire.read());
+        registers[index] = (static_cast<uint16_t>(highByte) << 8) | lowByte;
+    }
+
+    if ((registers[0] & STATUS_RDS_READY) == 0) return false;
+    const uint8_t blockAErrors = static_cast<uint8_t>((registers[1] >> 2) & 0x03);
+    const uint8_t blockBErrors = static_cast<uint8_t>(registers[1] & 0x03);
+    if (blockAErrors == 3 || blockBErrors == 3) return false;
+
+    return rdsDecoder_.process(registers[2], registers[3], registers[4], registers[5]);
+}
+
+void Radio::setOutputVolume(uint8_t volume) {
+    if (!ready_) return;
+    if (volume > 15) volume = 15;
     systemConfig2_ = static_cast<uint16_t>(
         (systemConfig2_ & 0xFFF0U) | (volume & 0x0FU)
     );
@@ -229,16 +196,8 @@ void Radio::setOutputVolume(uint8_t volume) {
 }
 
 void Radio::setOutputMute(bool muted) {
-    if (!ready_) {
-        return;
-    }
-
-    if (muted) {
-        powerConfig_ &= static_cast<uint16_t>(~POWER_DMUTE);
-    } else {
-        powerConfig_ |= POWER_DMUTE;
-    }
-
-    // Preserve the SEEK bit if a search is currently in progress.
+    if (!ready_) return;
+    if (muted) powerConfig_ &= static_cast<uint16_t>(~POWER_DMUTE);
+    else powerConfig_ |= POWER_DMUTE;
     writeRegister(REG_POWERCFG, powerConfig_);
 }
