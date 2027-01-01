@@ -284,7 +284,20 @@ void handleControlEvent(ControlEvent event) {
             break;
 
         case ControlEvent::FavoriteShort:
-            if (!radio.isSeeking()) selectNextFavorite();
+            if (displayPage == DisplayPage::System) {
+                const AudioSource requested = audioRouter.source() == AudioSource::FM
+                    ? AudioSource::Bluetooth
+                    : AudioSource::FM;
+                if (audioRouter.select(requested, bluetooth.connected())) {
+                    showMessage(requested == AudioSource::Bluetooth
+                        ? "BLUETOOTH SOURCE"
+                        : "FM SOURCE");
+                } else {
+                    showMessage("BLUETOOTH NOT CONNECTED");
+                }
+            } else if (!radio.isSeeking()) {
+                selectNextFavorite();
+            }
             break;
 
         case ControlEvent::FavoriteLong:
