@@ -11,6 +11,11 @@ struct RadioSettings {
     bool muted = false;
     uint8_t favoriteCount = 0;
     uint16_t favorites[Config::MAX_FAVORITES] = {};
+
+    bool alarmEnabled = false;
+    uint8_t alarmHour = 7;
+    uint8_t alarmMinute = 0;
+    uint16_t alarmFrequency = Config::DEFAULT_FREQUENCY;
 };
 
 class Storage {
@@ -18,7 +23,6 @@ public:
     bool begin();
     RadioSettings load();
 
-    // Snapshot changes and write them after a quiet period to reduce flash wear.
     void scheduleSave(const RadioSettings& settings, uint32_t now);
     bool update(uint32_t now);
     bool saveNow();

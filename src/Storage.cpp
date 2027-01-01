@@ -1,5 +1,7 @@
 #include "Storage.h"
 
+#include <cstdio>
+
 bool Storage::begin() {
     available_ = preferences_.begin("ay-radio", false);
     return available_;
@@ -13,14 +15,18 @@ RadioSettings Storage::load() {
     }
 
     settings.frequency = preferences_.getUShort(
-        "freq",
-        Config::DEFAULT_FREQUENCY
+        "freq", Config::DEFAULT_FREQUENCY
     );
     settings.volume = preferences_.getUChar(
-        "vol",
-        Config::DEFAULT_VOLUME
+        "vol", Config::DEFAULT_VOLUME
     );
     settings.muted = preferences_.getBool("mute", false);
+    settings.alarmEnabled = preferences_.getBool("alarmOn", false);
+    settings.alarmHour = preferences_.getUChar("alarmHour", 7);
+    settings.alarmMinute = preferences_.getUChar("alarmMin", 0);
+    settings.alarmFrequency = preferences_.getUShort(
+        "alarmFreq", Config::DEFAULT_FREQUENCY
+    );
 
     if (settings.frequency < Config::FM_MIN_FREQUENCY ||
         settings.frequency > Config::FM_MAX_FREQUENCY ||
@@ -30,6 +36,14 @@ RadioSettings Storage::load() {
 
     if (settings.volume > Config::MAX_VOLUME) {
         settings.volume = Config::DEFAULT_VOLUME;
+    }
+
+    if (settings.alarmHour > 23) settings.alarmHour = 7;
+    if (settings.alarmMinute > 59) settings.alarmMinute = 0;
+    if (settings.alarmFrequency < Config::FM_MIN_FREQUENCY ||
+        settings.alarmFrequency > Config::FM_MAX_FREQUENCY ||
+        ((settings.alarmFrequency - Config::FM_REGISTER_BASE) % Config::FM_STEP) != 0) {
+        settings.alarmFrequency = Config::DEFAULT_FREQUENCY;
     }
 
     for (uint8_t slot = 0; slot < Config::MAX_FAVORITES; ++slot) {
@@ -70,6 +84,10 @@ bool Storage::saveNow() {
     success &= preferences_.putUShort("freq", pendingSettings_.frequency) > 0;
     success &= preferences_.putUChar("vol", pendingSettings_.volume) > 0;
     success &= preferences_.putBool("mute", pendingSettings_.muted) > 0;
+    success &= preferences_.putBool("alarmOn", pendingSettings_.alarmEnabled) > 0;
+    success &= preferences_.putUChar("alarmHour", pendingSettings_.alarmHour) > 0;
+    success &= preferences_.putUChar("alarmMin", pendingSettings_.alarmMinute) > 0;
+    success &= preferences_.putUShort("alarmFreq", pendingSettings_.alarmFrequency) > 0;
 
     for (uint8_t slot = 0; slot < Config::MAX_FAVORITES; ++slot) {
         char key[8] = {};
@@ -82,7 +100,6 @@ bool Storage::saveNow() {
 
     dirty_ = !success;
     if (!success) {
-        // Retry after a delay instead of hammering NVS on every loop iteration.
         lastChangeAt_ = millis();
     }
     return success;

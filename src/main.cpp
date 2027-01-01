@@ -2,20 +2,30 @@
 #include <cstdio>
 
 #include "Audio.h"
+#include "AudioRouter.h"
+#include "BluetoothAudio.h"
+#include "Clock.h"
 #include "Config.h"
 #include "Controls.h"
 #include "Display.h"
 #include "I2CBus.h"
+#include "Network.h"
 #include "Radio.h"
+#include "StationManager.h"
 #include "Storage.h"
 
 namespace {
 I2CBus i2c;
 Radio radio;
 Audio audio;
+AudioRouter audioRouter;
+BluetoothAudio bluetooth;
+Clock clockManager;
 Controls controls;
 Display display;
+Network network;
 Storage storage;
+StationManager stationManager;
 
 RadioSettings settings;
 RadioStatus radioStatus;
@@ -24,12 +34,15 @@ bool oledReady = false;
 bool radioReady = false;
 bool volumeMode = false;
 bool autoScanActive = false;
-bool favoriteCursorValid = false;
-uint8_t favoriteCursor = 0;
+bool autoScanDwell = false;
+bool autoBluetoothSelected = false;
+DisplayPage displayPage = DisplayPage::Home;
 
 uint32_t lastHeartbeatAt = 0;
 uint32_t lastDisplayAt = 0;
 uint32_t lastStatusAt = 0;
+uint32_t lastRdsAt = 0;
+uint32_t scanNextAt = 0;
 uint32_t messageUntil = 0;
 const char* statusMessage = nullptr;
 
@@ -56,13 +69,9 @@ void printI2CScan(bool& oledSeen, bool& radioSeen) {
         if (result == 0) {
             ++found;
             Serial.printf("[I2C] device at 0x%02X\n", address);
-            if (address == Config::ADDR_OLED) {
-                oledSeen = true;
-            }
+            if (address == Config::ADDR_OLED) oledSeen = true;
             if (address == Config::ADDR_RDA_SEQUENTIAL ||
-                address == Config::ADDR_RDA_RANDOM) {
-                radioSeen = true;
-            }
+                address == Config::ADDR_RDA_RANDOM) radioSeen = true;
         } else if (result == 5) {
             Serial.println("[I2C] timeout; scan stopped");
             break;
@@ -74,9 +83,7 @@ void printI2CScan(bool& oledSeen, bool& radioSeen) {
 
 bool addFavorite(uint16_t frequency, bool replaceOldest) {
     for (uint8_t i = 0; i < settings.favoriteCount; ++i) {
-        if (settings.favorites[i] == frequency) {
-            return false;
-        }
+        if (settings.favorites[i] == frequency) return false;
     }
 
     if (settings.favoriteCount < Config::MAX_FAVORITES) {
@@ -84,9 +91,7 @@ bool addFavorite(uint16_t frequency, bool replaceOldest) {
         return true;
     }
 
-    if (!replaceOldest) {
-        return false;
-    }
+    if (!replaceOldest) return false;
 
     for (uint8_t i = 1; i < Config::MAX_FAVORITES; ++i) {
         settings.favorites[i - 1] = settings.favorites[i];
@@ -104,7 +109,9 @@ void startAutoScan() {
     if (autoScanActive) {
         radio.stopSeek();
         autoScanActive = false;
+        autoScanDwell = false;
         updateSavedFrequency();
+        stationManager.sortBySignal();
         showMessage("AUTO SCAN STOPPED");
         return;
     }
@@ -114,34 +121,29 @@ void startAutoScan() {
         return;
     }
 
+    stationManager.clear();
+
     if (!radio.startSeek(true, true)) {
         showMessage("SCAN COULD NOT START");
         return;
     }
 
-    settings.favoriteCount = 0;
-    for (uint8_t i = 0; i < Config::MAX_FAVORITES; ++i) {
-        settings.favorites[i] = 0;
-    }
-
     autoScanActive = true;
-    favoriteCursorValid = false;
+    autoScanDwell = false;
+    displayPage = DisplayPage::Stations;
     showMessage("SCANNING FM BAND", 4000);
 }
 
 void handleSeekResult() {
     const SeekResult result = radio.pollSeek();
-    if (result == SeekResult::Idle || result == SeekResult::Pending) {
-        return;
-    }
+    if (result == SeekResult::Idle || result == SeekResult::Pending) return;
 
     if (result == SeekResult::Error || result == SeekResult::Timeout) {
         const bool wasAutoScan = autoScanActive;
         autoScanActive = false;
+        autoScanDwell = false;
         radio.stopSeek();
-        if (wasAutoScan) {
-            updateSavedFrequency();
-        }
+        if (wasAutoScan) updateSavedFrequency();
         showMessage(result == SeekResult::Timeout
             ? "SEEK TIMEOUT"
             : "SEEK I2C ERROR");
@@ -154,33 +156,28 @@ void handleSeekResult() {
             if (radio.readStatus(foundStatus) &&
                 foundStatus.stationValid &&
                 foundStatus.rssi >= Config::AUTO_SCAN_MIN_RSSI) {
-                if (addFavorite(radio.frequency(), false)) {
-                    Serial.printf(
-                        "[SCAN] saved %u.%02u MHz (RSSI %u)\n",
-                        static_cast<unsigned>(radio.frequency() / 100),
-                        static_cast<unsigned>(radio.frequency() % 100),
-                        static_cast<unsigned>(foundStatus.rssi)
-                    );
-                }
+                stationManager.addOrUpdate(
+                    radio.frequency(),
+                    foundStatus.rssi,
+                    radio.rdsData().programId,
+                    radio.rdsData().programType
+                );
             }
-
-            if (!radio.startSeek(true, true)) {
-                autoScanActive = false;
-                updateSavedFrequency();
-                showMessage("SCAN RESTART FAILED");
-            }
+            // Leave time for RDS groups to arrive before the next seek.
+            autoScanDwell = true;
+            scanNextAt = millis() + 700;
             return;
         }
 
         autoScanActive = false;
-        favoriteCursor = 0;
-        favoriteCursorValid = settings.favoriteCount > 0;
+        autoScanDwell = false;
+        stationManager.sortBySignal();
         updateSavedFrequency();
-        showMessage(settings.favoriteCount > 0
+        showMessage(stationManager.count() > 0
             ? "AUTO SCAN COMPLETE"
             : "NO STATIONS FOUND");
         Serial.printf("[SCAN] complete: %u station(s)\n",
-            static_cast<unsigned>(settings.favoriteCount));
+            static_cast<unsigned>(stationManager.count()));
         return;
     }
 
@@ -194,8 +191,6 @@ void handleSeekResult() {
 
 void saveCurrentFavorite() {
     if (addFavorite(radio.frequency(), true)) {
-        favoriteCursor = static_cast<uint8_t>(settings.favoriteCount - 1);
-        favoriteCursorValid = true;
         scheduleSettingsSave();
         showMessage("FAVORITE SAVED");
     } else {
@@ -209,14 +204,10 @@ void selectNextFavorite() {
         return;
     }
 
-    if (!favoriteCursorValid) {
-        favoriteCursor = 0;
-        favoriteCursorValid = true;
-    } else {
-        favoriteCursor = static_cast<uint8_t>(
-            (favoriteCursor + 1) % settings.favoriteCount
-        );
-    }
+    static uint8_t favoriteCursor = 0;
+    favoriteCursor = static_cast<uint8_t>(
+        (favoriteCursor + 1) % settings.favoriteCount
+    );
 
     if (radio.setFrequency(settings.favorites[favoriteCursor])) {
         updateSavedFrequency();
@@ -226,35 +217,63 @@ void selectNextFavorite() {
     }
 }
 
+void activateSelectedStation() {
+    const StationInfo* station = stationManager.at(
+        stationManager.selectedIndex()
+    );
+    if (station == nullptr) {
+        showMessage("NO SCAN RESULTS");
+        return;
+    }
+
+    if (radio.setFrequency(station->frequency)) {
+        updateSavedFrequency();
+        displayPage = DisplayPage::Home;
+        showMessage("STATION SELECTED");
+    } else {
+        showMessage("TUNE FAILED");
+    }
+}
+
 void handleControlEvent(ControlEvent event) {
     switch (event) {
         case ControlEvent::RotateClockwise:
         case ControlEvent::RotateCounterClockwise: {
-            if (radio.isSeeking()) {
-                break;
-            }
-
             const bool upward = event == ControlEvent::RotateClockwise;
-            if (volumeMode) {
-                if (upward) {
-                    audio.volumeUp();
-                } else {
-                    audio.volumeDown();
-                }
+            if (radio.isSeeking()) break;
+
+            if (displayPage == DisplayPage::Stations && !volumeMode) {
+                stationManager.moveSelection(upward ? 1 : -1);
+            } else if (displayPage == DisplayPage::Home && volumeMode) {
+                if (upward) audio.volumeUp();
+                else audio.volumeDown();
                 settings.volume = audio.volume();
+                bluetooth.setVolume(static_cast<uint8_t>(
+                    (static_cast<uint16_t>(audio.volume()) * 127U) /
+                    Config::MAX_VOLUME
+                ));
                 scheduleSettingsSave();
-            } else if (radio.stepFrequency(upward)) {
-                updateSavedFrequency();
-            } else {
-                showMessage("TUNE FAILED");
+            } else if (displayPage == DisplayPage::Home) {
+                if (radio.stepFrequency(upward)) updateSavedFrequency();
+                else showMessage("TUNE FAILED");
             }
             break;
         }
 
         case ControlEvent::EncoderShort:
+            if (displayPage == DisplayPage::Stations) {
+                activateSelectedStation();
+            } else {
+                volumeMode = !volumeMode;
+                showMessage(volumeMode ? "VOLUME CONTROL" : "FREQUENCY CONTROL");
+            }
+            break;
+
         case ControlEvent::MenuShort:
-            volumeMode = !volumeMode;
-            showMessage(volumeMode ? "VOLUME CONTROL" : "FREQUENCY CONTROL");
+            displayPage = static_cast<DisplayPage>(
+                (static_cast<uint8_t>(displayPage) + 1U) % 4U
+            );
+            volumeMode = false;
             break;
 
         case ControlEvent::EncoderLong:
@@ -266,15 +285,11 @@ void handleControlEvent(ControlEvent event) {
             break;
 
         case ControlEvent::FavoriteShort:
-            if (!radio.isSeeking()) {
-                selectNextFavorite();
-            }
+            if (!radio.isSeeking()) selectNextFavorite();
             break;
 
         case ControlEvent::FavoriteLong:
-            if (!radio.isSeeking()) {
-                saveCurrentFavorite();
-            }
+            if (!radio.isSeeking()) saveCurrentFavorite();
             break;
 
         case ControlEvent::ScanShort:
@@ -301,12 +316,16 @@ void handleControlEvent(ControlEvent event) {
 }
 
 void renderDisplay(uint32_t now) {
-    if (!oledReady || now - lastDisplayAt < Config::DISPLAY_REFRESH_MS) {
-        return;
-    }
+    if (!oledReady || now - lastDisplayAt < Config::DISPLAY_REFRESH_MS) return;
     lastDisplayAt = now;
 
+    char timeText[8] = {};
+    if (!clockManager.format(timeText, sizeof(timeText))) {
+        std::snprintf(timeText, sizeof(timeText), "--:--");
+    }
+
     DisplayState state;
+    state.page = displayPage;
     state.frequency = radioReady ? radio.frequency() : 0;
     state.volume = audio.volume();
     state.rssi = radioStatus.rssi;
@@ -316,9 +335,32 @@ void renderDisplay(uint32_t now) {
     state.volumeMode = volumeMode;
     state.seeking = radio.isSeeking();
     state.autoScan = autoScanActive;
+    state.wifiConnected = network.connected();
+    state.bluetoothEnabled = bluetooth.enabled();
+    state.bluetoothConnected = bluetooth.connected();
+    state.audioSource = audioRouter.source();
+    state.alarmEnabled = settings.alarmEnabled;
+    state.alarmHour = settings.alarmHour;
+    state.alarmMinute = settings.alarmMinute;
+    state.sleepRemainingSeconds = clockManager.sleepRemainingSeconds();
+    state.timeText = timeText;
     state.message = messageIsVisible(now) ? statusMessage : nullptr;
+    state.rds = &radio.rdsData();
+    state.stations = &stationManager;
 
     display.render(state);
+}
+
+void updateBluetoothRouting() {
+#if AY_ENABLE_BLUETOOTH
+    const bool connected = bluetooth.connected();
+    if (connected && !autoBluetoothSelected) {
+        autoBluetoothSelected = audioRouter.select(AudioSource::Bluetooth, true);
+    } else if (!connected && autoBluetoothSelected) {
+        audioRouter.select(AudioSource::FM, false);
+        autoBluetoothSelected = false;
+    }
+#endif
 }
 } // namespace
 
@@ -330,7 +372,7 @@ void setup() {
 
     Serial.println();
     Serial.println("================================");
-    Serial.println("          AY RADIO");
+    Serial.println("       AY RADIO GEN 2");
     Serial.println("================================");
 
     if (!i2c.begin()) {
@@ -342,12 +384,9 @@ void setup() {
     bool oledSeen = false;
     bool radioSeen = false;
     printI2CScan(oledSeen, radioSeen);
-
-    if (oledSeen && radioSeen) {
-        Serial.println("[STAGE 1] PASS: ESP32 and I2C devices detected.");
-    } else {
-        Serial.println("[STAGE 1] PARTIAL: check OLED/RDA5807M wiring.");
-    }
+    Serial.println(oledSeen && radioSeen
+        ? "[STAGE 1] PASS: ESP32 and I2C devices detected."
+        : "[STAGE 1] PARTIAL: check OLED/RDA5807M wiring.");
 
     if (oledSeen) {
         oledReady = display.begin();
@@ -357,14 +396,21 @@ void setup() {
     }
 
     controls.begin();
-    Serial.println("[STAGE 4] PASS: encoder and button inputs initialized.");
+    audioRouter.begin();
 
     if (!storage.begin()) {
-        Serial.println("[STAGE 5] WARNING: NVS storage unavailable; defaults will be used.");
+        Serial.println("[STORAGE] NVS unavailable; defaults will be used.");
     } else {
         settings = storage.load();
-        Serial.println("[STAGE 5] PASS: settings loaded from NVS.");
+        Serial.println("[STORAGE] Settings loaded.");
     }
+
+    clockManager.setAlarm(
+        settings.alarmEnabled,
+        settings.alarmHour,
+        settings.alarmMinute,
+        settings.alarmFrequency
+    );
 
     if (radioSeen) {
         radioReady = radio.begin(settings.frequency);
@@ -374,14 +420,34 @@ void setup() {
         audio.begin(&radio, settings.volume, settings.muted);
         Serial.println("[STAGE 2] PASS: RDA5807M powered and tuned.");
         Serial.println("[STAGE 5] PASS: volume/mute policy connected.");
-        Serial.println("Controls: encoder=freq/volume, hold=mute, FAV=next/save, SCAN=seek/auto-scan.");
-        showMessage("AY RADIO READY");
     } else {
         Serial.println("[STAGE 2] FAIL: RDA5807M not detected or failed to tune.");
-        showMessage("CHECK RADIO MODULE");
     }
 
-    radioStatus.frequency = radio.frequency();
+#if AY_ENABLE_BLUETOOTH
+    if (bluetooth.begin()) {
+        Serial.println("[BLUETOOTH] A2DP sink started.");
+    } else {
+        Serial.println("[BLUETOOTH] Failed to initialize I2S/A2DP.");
+    }
+#else
+    Serial.println("[BLUETOOTH] Disabled in this build. Add PCM5102 + analog switch before enabling.");
+#endif
+
+    network.begin(
+        radio,
+        audio,
+        audioRouter,
+        bluetooth,
+        clockManager,
+        stationManager,
+        storage,
+        settings
+    );
+
+    Serial.println("[STAGE 4] PASS: controls initialized.");
+    Serial.println("[GEN 2] RDS, Station Manager, pages, Wi-Fi API and OTA are ready where configured.");
+    showMessage(radioReady ? "AY RADIO GEN 2" : "CHECK RADIO MODULE");
 }
 
 void loop() {
@@ -395,11 +461,55 @@ void loop() {
         );
     }
 
+    network.update();
+    if (network.consumeAutoScanRequest()) {
+        startAutoScan();
+    }
+
+    bluetooth.update();
+    updateBluetoothRouting();
+
+    clockManager.update();
+    if (clockManager.consumeAlarmTrigger() && radioReady) {
+        radio.setFrequency(settings.alarmFrequency);
+        audio.setMuted(false);
+        settings.frequency = radio.frequency();
+        settings.muted = false;
+        scheduleSettingsSave();
+        showMessage("ALARM");
+    }
+    if (clockManager.consumeSleepTrigger()) {
+        audio.setMuted(true);
+        settings.muted = true;
+        scheduleSettingsSave();
+        audioRouter.select(AudioSource::FM, false);
+        autoBluetoothSelected = false;
+        showMessage("SLEEP TIMER");
+    }
+
     if (radioReady) {
         handleControlEvent(controls.poll());
 
         if (radio.isSeeking()) {
             handleSeekResult();
+        }
+
+        if (autoScanActive && autoScanDwell &&
+            static_cast<int32_t>(now - scanNextAt) >= 0) {
+            autoScanDwell = false;
+            if (!radio.startSeek(true, true)) {
+                autoScanActive = false;
+                updateSavedFrequency();
+                showMessage("SCAN RESTART FAILED");
+            }
+        }
+
+        if (!radio.isSeeking() &&
+            now - lastRdsAt >= Config::RDS_POLL_INTERVAL_MS) {
+            lastRdsAt = now;
+            if (radio.pollRds()) {
+                stationManager.updateRds(radio.frequency(), radio.rdsData());
+            }
         }
 
         if (now - lastStatusAt >= Config::STATUS_REFRESH_MS) {
