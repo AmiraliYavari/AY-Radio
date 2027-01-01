@@ -35,6 +35,7 @@ bool BluetoothAudio::begin() {
             I2S_SLOT_MODE_STEREO)) return false;
 
     instance_ = this;
+    impl_->sink.set_mono_downmix(true);
     impl_->sink.set_stream_reader(&BluetoothAudio::onAudioData, false);
     impl_->sink.set_auto_reconnect(true);
     impl_->sink.start(Config::BLUETOOTH_DEVICE_NAME);
