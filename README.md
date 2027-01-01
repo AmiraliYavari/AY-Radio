@@ -1,4 +1,5 @@
-# radio-nima
+![Banner](docs/banner.jpeg)
+# AY-Radio
 
 Firmware رادیوی FM با ESP32 (نام دستگاه: AY Radio). وضعیت فعلی: **مرحله ۱ (راه‌اندازی ESP32 و I2C)**.
 
