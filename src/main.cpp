@@ -35,7 +35,6 @@ bool radioReady = false;
 bool volumeMode = false;
 bool autoScanActive = false;
 bool autoScanDwell = false;
-bool autoBluetoothSelected = false;
 DisplayPage displayPage = DisplayPage::Home;
 
 uint32_t lastHeartbeatAt = 0;
@@ -351,14 +350,27 @@ void renderDisplay(uint32_t now) {
     display.render(state);
 }
 
+void syncBluetoothVolume() {
+    static int16_t lastAppliedVolume = -1;
+    const uint8_t bluetoothVolume = audio.muted()
+        ? 0
+        : static_cast<uint8_t>(
+            (static_cast<uint16_t>(audio.volume()) * 127U) /
+            Config::MAX_VOLUME
+        );
+
+    if (bluetoothVolume != lastAppliedVolume) {
+        bluetooth.setVolume(bluetoothVolume);
+        lastAppliedVolume = bluetoothVolume;
+    }
+}
+
 void updateBluetoothRouting() {
 #if AY_ENABLE_BLUETOOTH
-    const bool connected = bluetooth.connected();
-    if (connected && !autoBluetoothSelected) {
-        autoBluetoothSelected = audioRouter.select(AudioSource::Bluetooth, true);
-    } else if (!connected && autoBluetoothSelected) {
+    if (!bluetooth.connected() &&
+        audioRouter.source() == AudioSource::Bluetooth) {
         audioRouter.select(AudioSource::FM, false);
-        autoBluetoothSelected = false;
+        showMessage("BLUETOOTH DISCONNECTED");
     }
 #endif
 }
@@ -470,11 +482,13 @@ void loop() {
     }
 
     bluetooth.update();
+    syncBluetoothVolume();
     updateBluetoothRouting();
 
     clockManager.update();
     if (clockManager.consumeAlarmTrigger() && radioReady) {
         radio.setFrequency(settings.alarmFrequency);
+        audioRouter.select(AudioSource::FM, false);
         audio.setMuted(false);
         settings.frequency = radio.frequency();
         settings.muted = false;
@@ -485,8 +499,6 @@ void loop() {
         audio.setMuted(true);
         settings.muted = true;
         scheduleSettingsSave();
-        audioRouter.select(AudioSource::FM, false);
-        autoBluetoothSelected = false;
         showMessage("SLEEP TIMER");
     }
 
