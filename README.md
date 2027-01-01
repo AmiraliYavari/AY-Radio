@@ -99,7 +99,7 @@ pio device monitor --baud 115200
 | نگه‌داشتن انکودر | Mute / Unmute |
 | MENU کوتاه | جابه‌جایی Home، Stations، RDS و System |
 | MENU نگه‌داشته‌شده | Mute / Unmute |
-| FAV کوتاه | ایستگاه Favorite بعدی |
+| FAV کوتاه | ایستگاه Favorite بعدی؛ در صفحه System انتخاب FM/Bluetooth |
 | FAV نگه‌داشته‌شده | ذخیره فرکانس فعلی |
 | SCAN کوتاه | Seek رو به بالا |
 | SCAN نگه‌داشته‌شده | Auto Scan |
