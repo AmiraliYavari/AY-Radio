@@ -104,7 +104,7 @@ void startAutoScan() {
     if (autoScanActive) {
         radio.stopSeek();
         autoScanActive = false;
-        scheduleSettingsSave();
+        updateSavedFrequency();
         showMessage("AUTO SCAN STOPPED");
         return;
     }
@@ -136,8 +136,12 @@ void handleSeekResult() {
     }
 
     if (result == SeekResult::Error || result == SeekResult::Timeout) {
+        const bool wasAutoScan = autoScanActive;
         autoScanActive = false;
         radio.stopSeek();
+        if (wasAutoScan) {
+            updateSavedFrequency();
+        }
         showMessage(result == SeekResult::Timeout
             ? "SEEK TIMEOUT"
             : "SEEK I2C ERROR");
@@ -157,7 +161,6 @@ void handleSeekResult() {
                         static_cast<unsigned>(radio.frequency() % 100),
                         static_cast<unsigned>(foundStatus.rssi)
                     );
-                    scheduleSettingsSave();
                 }
             }
 
@@ -172,7 +175,7 @@ void handleSeekResult() {
         autoScanActive = false;
         favoriteCursor = 0;
         favoriteCursorValid = settings.favoriteCount > 0;
-        scheduleSettingsSave();
+        updateSavedFrequency();
         showMessage(settings.favoriteCount > 0
             ? "AUTO SCAN COMPLETE"
             : "NO STATIONS FOUND");
