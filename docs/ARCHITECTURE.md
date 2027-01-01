@@ -1,78 +1,101 @@
-# AY Radio — Architecture
+# AY Radio Generation 2 — Architecture
 
-## Firmware modules
-
-| Module | Responsibility |
-|---|---|
-| Config | GPIO mapping, band limits, timing and feature limits |
-| I2CBus | Wire initialization, stuck-bus recovery and address probing |
-| Radio | RDA5807M register access, tuning, seeking and signal status |
-| Display | SSD1306 rendering through U8g2 |
-| Controls | Rotary quadrature decoding, debounce and short/long button events |
-| Audio | Volume ceiling and mute policy through IVolumeOutput |
-| Storage | Preferences/NVS settings and delayed persistence |
-| main.cpp | Boot sequence, application state and module integration |
-
-## Data flow
+## System overview
 
 ~~~mermaid
 flowchart TD
-    Controls -->|events| Main[main.cpp]
-    Main -->|state| Display
-    Main -->|frequency / seek| Radio
-    Main -->|volume / mute| Audio
-    Audio -->|IVolumeOutput| Radio
-    Main -->|settings snapshot| Storage
-    Radio -->|I2C| I2CBus
-    Display -->|I2C| I2CBus
+    Controls --> Main[Application State]
+    Network[Wi-Fi REST API / OTA] --> Main
+    Main --> Display[SSD1306 UI]
+    Main --> Radio[RDA5807M]
+    Main --> Stations[Station Manager]
+    Main --> Clock[NTP Clock / Alarm / Sleep]
+    Main --> Storage[Preferences / NVS]
+    Main --> Audio[Audio Policy]
+    Audio --> Radio
+    Audio --> BT[Bluetooth A2DP]
+    Radio --> RDS[RDS Decoder]
+    RDS --> Stations
+    BT --> I2S[ESP32 I2S]
+    I2S --> DAC[External I2S DAC]
+    Radio --> Mux[Audio Source Mux]
+    DAC --> Mux
+    Mux --> Amplifier[PAM8403 / Speaker]
 ~~~
 
-Controls do not call the tuner or display directly. They emit events; main.cpp owns application state and coordinates the modules. Display receives a read-only view-state structure.
+## Modules
 
-## RDA5807M register access
+| Module | Responsibility |
+|---|---|
+| Config | GPIO, FM band, timers, feature flags |
+| I2CBus | Wire initialization, bus recovery and probing |
+| Radio | RDA5807M tune, seek, status and RDS register access |
+| RdsDecoder | PS, RadioText, PI and PTY parsing |
+| StationManager | Deduplicated scan results, RSSI sorting and selection |
+| Display | SSD1306 pages: Home, Stations, RDS, System |
+| Controls | Encoder quadrature, debounce and button events |
+| Audio | Volume ceiling and mute policy |
+| AudioRouter | Selects FM or Bluetooth on an external analog mux |
+| BluetoothAudio | Optional A2DP sink with I2S output |
+| Clock | NTP time, timezone, daily alarm and sleep timer |
+| Network | Wi-Fi, authenticated HTTP dashboard/API and OTA |
+| Storage | Preferences/NVS for frequency, volume, mute, favorites and alarm |
+| main.cpp | Application state, event routing and module coordination |
 
-The implementation uses direct register access at 7-bit I2C address 0x11. The sequential access address 0x10 is retained for bus diagnostics and future burst reads.
+## RDA5807M / RDS
 
-The current implementation uses:
-- 0x02: power, mute, mono and seek configuration.
-- 0x03: channel, tune, band and spacing.
-- 0x05: seek threshold, LNA selection and 4-bit tuner volume.
-- 0x0A: tune/seek completion, band-limit flag, stereo state and channel.
-- 0x0B: RSSI and FM station-valid status.
+Direct register access uses 7-bit I2C address 0x11; sequential status access uses 0x10. The RDS implementation reads the 12-byte window from registers 0x0A–0x0F.
 
-The user-visible frequency uses 10 kHz units (9950 means 99.50 MHz). The receiver's 87–108 MHz band is mapped from its 87.0 MHz register base in 100 kHz channel increments. The user interface restricts manual tuning to 87.5–108.0 MHz.
+- 0x0A: RDS ready, seek/tune complete, seek failure and stereo.
+- 0x0B: BLER A/B error levels, FM_TRUE and RSSI.
+- 0x0C–0x0F: RDS blocks A, B, C and D.
 
-Seek is polled asynchronously from loop(); it does not wait in a long blocking loop. Manual Seek wraps at the band boundary. Auto Scan stops at the upper band boundary and retains up to eight accepted stations.
+The decoder handles Group 0A/0B Program Service names (8 characters), Group 2A RadioText (up to 64 characters), Group 2B RadioText (up to 32 characters), PI and PTY. Uncorrectable A/B blocks are rejected. Character conversion is currently ASCII-oriented. RDS availability depends on the station transmitting it and RF conditions.
 
-## Audio policy
+## Station discovery
 
-Audio implements a software volume ceiling and mute state. Radio implements IVolumeOutput and translates those operations into RDA5807M register writes. The tuner provides 16 hardware volume steps; the application limits the UI to Config::MAX_VOLUME.
+The RAM station directory holds up to 24 results. Stations are associated by frequency or PI, retain RSSI and RDS metadata, and can be sorted strongest-first. It is separate from the user's eight persistent favorites; Auto Scan must not erase Favorites.
 
-For a single-speaker build, RADIO_FORCE_MONO is enabled. The RDA5807M LOUT signal feeds one PAM8403 input channel. PAM8403 speaker outputs are bridge-tied and must not be grounded.
+The scan loop seeks a valid station, waits briefly for RDS groups, then continues. Dwell time and RSSI threshold need calibration against real stations and the actual antenna.
 
-## Persistence
+## Network and security
 
-Preferences stores:
-- Last tuned frequency
-- Volume and mute state
-- Up to eight favorite frequencies
+Wi-Fi uses Station mode. Credentials live in ignored local include/Secrets.h. The HTTP server exposes a Basic-Authenticated dashboard and REST API; OTA has a separate password.
 
-Changes are snapshotted and written after a quiet interval (STORAGE_SAVE_DELAY_MS) to reduce flash writes while the user is turning the encoder. Persistence is disabled gracefully if Preferences cannot be initialized.
+HTTP is not TLS-encrypted. Use only a trusted LAN; do not expose port 80 to the public internet. Use HTTPS/VPN for remote access. API routes are registered once and retained across Wi-Fi reconnection.
 
-## Folder layout
+## Clock and timers
 
-~~~text
-include/   Module interfaces and shared configuration
-src/       Firmware implementations
-docs/      Architecture, hardware notes and test checklist
-~~~
+NTP provides wall-clock time when network time is available. The POSIX timezone string in Secrets.h converts UTC to local time and handles DST when configured correctly.
+
+- Daily alarm: once per local day at configured hour/minute.
+- Sleep timer: monotonic millis() deadline that requests mute.
+- No battery-backed RTC is implemented; time after power loss needs NTP synchronization.
+
+## Bluetooth and audio routing
+
+Bluetooth A2DP is compiled only when AY_ENABLE_BLUETOOTH=1. The default esp32dev environment disables it.
+
+The optional esp32dev-bt environment expects:
+- Original ESP32 (for example ESP32-WROOM-32).
+- External I2S DAC such as PCM5102.
+- Analog audio mux to select FM LOUT or Bluetooth DAC output.
+- Mux select GPIO18; I2S BCLK=GPIO26, WS=GPIO25, DATA=GPIO19.
+
+The sink downmixes stereo to mono for the current one-speaker route. The DAC, analog switching, coupling, grounding and amplifier wiring must be installed before enabling Bluetooth mode.
+
+## Persistent settings
+
+Preferences stores the last FM frequency, volume, mute state, up to eight favorite frequencies, and alarm enabled/hour/minute/frequency. The sleep timer is volatile. Writes are delayed to reduce flash wear.
 
 ## Dependencies
 
 | Purpose | Dependency |
 |---|---|
-| ESP32 runtime | PlatformIO espressif32, Arduino framework |
+| ESP32 runtime | PlatformIO espressif32 9.x, Arduino framework |
 | OLED | olikraus/U8g2 |
-| Settings | ESP32 Arduino Preferences |
-| I2C | ESP32 Arduino Wire |
-| Controls | Arduino GPIO and millis(); no extra library |
+| Bluetooth optional | ESP32-A2DP |
+| Network | ESP32 WiFi, WebServer, ArduinoOTA |
+| Time | Arduino-ESP32 SNTP/time support |
+| Storage | ESP32 Preferences |
+| Controls | Internal GPIO/millis state machines |
