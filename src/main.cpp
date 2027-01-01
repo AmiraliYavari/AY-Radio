@@ -426,6 +426,9 @@ void setup() {
 
 #if AY_ENABLE_BLUETOOTH
     if (bluetooth.begin()) {
+        bluetooth.setVolume(static_cast<uint8_t>(
+            (static_cast<uint16_t>(audio.volume()) * 127U) / Config::MAX_VOLUME
+        ));
         Serial.println("[BLUETOOTH] A2DP sink started.");
     } else {
         Serial.println("[BLUETOOTH] Failed to initialize I2S/A2DP.");
@@ -520,8 +523,8 @@ void loop() {
             }
         }
 
-        storage.update(now);
     }
 
+    storage.update(now);
     renderDisplay(now);
 }
