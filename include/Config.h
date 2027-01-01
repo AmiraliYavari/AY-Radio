@@ -58,6 +58,7 @@ constexpr uint32_t STORAGE_SAVE_DELAY_MS = 1500;
 constexpr uint32_t DISPLAY_REFRESH_MS = 250;
 constexpr uint32_t STATUS_REFRESH_MS = 500;
 constexpr uint32_t RDS_POLL_INTERVAL_MS = 80;
+constexpr uint16_t SCAN_RDS_DWELL_MS = 1800;
 constexpr uint32_t HEARTBEAT_MS = 500;
 
 constexpr uint16_t WIFI_CONNECT_TIMEOUT_MS = 12000;
