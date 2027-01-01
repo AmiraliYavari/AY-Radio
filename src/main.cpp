@@ -164,7 +164,7 @@ void handleSeekResult() {
             }
             // Leave time for RDS groups to arrive before the next seek.
             autoScanDwell = true;
-            scanNextAt = millis() + 700;
+            scanNextAt = millis() + Config::SCAN_RDS_DWELL_MS;
             return;
         }
 
