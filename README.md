@@ -109,6 +109,7 @@ AY-Radio/
 ├── .github/workflows/platformio.yml
 ├── docs/
 │   ├── ARCHITECTURE.md
+│   ├── HARDWARE.md
 │   ├── TESTING.md
 │   └── banner.jpeg
 ├── include/
