@@ -536,8 +536,12 @@ void Network::registerRoutes() {
 void Network::update() {
     if (WiFi.status() != WL_CONNECTED) {
         if (started_) {
+            ArduinoOTA.end();
+            if (server_ != nullptr) {
+                server_->stop();
+            }
             started_ = false;
-            Serial.println("[NETWORK] Wi-Fi disconnected.");
+            Serial.println("[NETWORK] Wi-Fi disconnected; web and OTA listeners stopped.");
         }
         if (millis() - lastReconnectAt_ >= 15000) {
             lastReconnectAt_ = millis();
