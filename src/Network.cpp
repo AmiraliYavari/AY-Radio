@@ -392,7 +392,9 @@ void Network::registerRoutes() {
         audio_->setVolume(static_cast<uint8_t>(level));
         settings_->volume = audio_->volume();
         storage_->scheduleSave(*settings_, millis());
-        bluetooth_->setVolume(static_cast<uint8_t>((level * 127L) / Config::MAX_VOLUME));
+        bluetooth_->setVolume(audio_->muted()
+            ? 0
+            : static_cast<uint8_t>((level * 127L) / Config::MAX_VOLUME));
         server_->send(200, "application/json", "{\"ok\":true}");
     });
 
