@@ -39,6 +39,7 @@ void RdsDecoder::reset() {
     data_ = RdsData{};
     textFlagValid_ = false;
     textFlag_ = 0;
+    stationNameSegments_ = 0;
 }
 
 bool RdsDecoder::process(
@@ -61,7 +62,9 @@ bool RdsDecoder::process(
     if (groupType == 0) {
         const uint8_t segment = static_cast<uint8_t>(blockB & 0x03);
         putPair(data_.stationName, sizeof(data_.stationName), segment * 2U, blockD);
-        data_.hasStationName = data_.stationName[0] != '\0';
+        stationNameSegments_ |= static_cast<uint8_t>(1U << segment);
+        data_.hasStationName =
+            stationNameSegments_ == 0x0F && data_.stationName[0] != '\0';
         data_.updated = true;
     } else if (groupType == 2) {
         const uint8_t nextTextFlag = static_cast<uint8_t>((blockB >> 4) & 0x01);
