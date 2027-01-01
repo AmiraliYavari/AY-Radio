@@ -1,100 +1,78 @@
-# AY Radio — معماری
+# AY Radio — Architecture
 
-## ماژول‌ها
+## Firmware modules
 
-| ماژول | مسئولیت |
+| Module | Responsibility |
 |---|---|
-| `Config.h` | پایه‌ها و ثابت‌ها |
-| `I2CBus` | راه‌اندازی، بازیابی و بررسی باس |
-| `Radio` | رجیسترهای RDA5807M: تنظیم، Seek، RSSI، صدا |
-| `Display` | رسم صفحه‌ها با U8g2؛ فقط داده می‌گیرد و رسم می‌کند |
-| `Controls` | انکودر و کلیدها؛ خروجی آن «رویداد» است |
-| `Audio` | سیاست صدا: سطح، سقف، Mute |
-| `Storage` | NVS با تأخیر در نوشتن، برای کاهش فرسایش فلش |
-| `main.cpp` | ماشین حالت برنامه و اتصال ماژول‌ها |
+| Config | GPIO mapping, band limits, timing and feature limits |
+| I2CBus | Wire initialization, stuck-bus recovery and address probing |
+| Radio | RDA5807M register access, tuning, seeking and signal status |
+| Display | SSD1306 rendering through U8g2 |
+| Controls | Rotary quadrature decoding, debounce and short/long button events |
+| Audio | Volume ceiling and mute policy through IVolumeOutput |
+| Storage | Preferences/NVS settings and delayed persistence |
+| main.cpp | Boot sequence, application state and module integration |
 
-`I2CBus` به فهرست شما اضافه شده تا مدیریت خطای I2C در `Radio` و `Display` تکرار نشود.
+## Data flow
 
-## وابستگی‌ها
+~~~mermaid
+flowchart TD
+    Controls -->|events| Main[main.cpp]
+    Main -->|state| Display
+    Main -->|frequency / seek| Radio
+    Main -->|volume / mute| Audio
+    Audio -->|IVolumeOutput| Radio
+    Main -->|settings snapshot| Storage
+    Radio -->|I2C| I2CBus
+    Display -->|I2C| I2CBus
+~~~
 
-```mermaid
-graph TD
-    main --> Controls
-    main --> Display
-    main --> Radio
-    main --> Audio
-    main --> Storage
-    Radio --> I2CBus
-    Display --> I2CBus
-    Audio --> V[IVolumeOutput]
-    Radio -. implements .-> V
-```
+Controls do not call the tuner or display directly. They emit events; main.cpp owns application state and coordinates the modules. Display receives a read-only view-state structure.
 
-- `Controls`، `Display`، `Radio` و `Storage` از یکدیگر خبر ندارند.
-- جریان داده: رویداد ورودی -> `main` -> تغییر وضعیت -> `Display.render(state)`.
-- `Audio` از طریق رابط `IVolumeOutput` کار می‌کند؛ منبع صدای آینده هم می‌تواند آن را پیاده کند.
+## RDA5807M register access
 
-## ساختار پوشه
+The implementation uses direct register access at 7-bit I2C address 0x11. The sequential access address 0x10 is retained for bus diagnostics and future burst reads.
 
-```
-radio-nima/
-├── platformio.ini
-├── include/   Config.h  I2CBus.h  Radio.h  Display.h  Controls.h  Audio.h  Storage.h
-├── src/       main.cpp  I2CBus.cpp  Radio.cpp  Display.cpp  Controls.cpp  Audio.cpp  Storage.cpp
-└── docs/      ARCHITECTURE.md
-```
+The current implementation uses:
+- 0x02: power, mute, mono and seek configuration.
+- 0x03: channel, tune, band and spacing.
+- 0x05: seek threshold, LNA selection and 4-bit tuner volume.
+- 0x0A: tune/seek completion, band-limit flag, stereo state and channel.
+- 0x0B: RSSI and FM station-valid status.
 
-فایل هر ماژول در مرحله خودش اضافه می‌شود.
+The user-visible frequency uses 10 kHz units (9950 means 99.50 MHz). The receiver's 87–108 MHz band is mapped from its 87.0 MHz register base in 100 kHz channel increments. The user interface restricts manual tuning to 87.5–108.0 MHz.
 
-## کتابخانه‌ها
+Seek is polled asynchronously from loop(); it does not wait in a long blocking loop. Manual Seek wraps at the band boundary. Auto Scan stops at the upper band boundary and retains up to eight accepted stations.
 
-| کاربرد | انتخاب |
+## Audio policy
+
+Audio implements a software volume ceiling and mute state. Radio implements IVolumeOutput and translates those operations into RDA5807M register writes. The tuner provides 16 hardware volume steps; the application limits the UI to Config::MAX_VOLUME.
+
+For a single-speaker build, RADIO_FORCE_MONO is enabled. The RDA5807M LOUT signal feeds one PAM8403 input channel. PAM8403 speaker outputs are bridge-tied and must not be grounded.
+
+## Persistence
+
+Preferences stores:
+- Last tuned frequency
+- Volume and mute state
+- Up to eight favorite frequencies
+
+Changes are snapshotted and written after a quiet interval (STORAGE_SAVE_DELAY_MS) to reduce flash writes while the user is turning the encoder. Persistence is disabled gracefully if Preferences cannot be initialized.
+
+## Folder layout
+
+~~~text
+include/   Module interfaces and shared configuration
+src/       Firmware implementations
+docs/      Architecture, hardware notes and test checklist
+~~~
+
+## Dependencies
+
+| Purpose | Dependency |
 |---|---|
-| OLED | U8g2 (فونت‌های متنوع و خوانا) |
-| RDA5807M | درایور اختصاصی روی `Wire` برای کنترل خطا؛ مرجع مقایسه: PU2CLR RDA5807 |
-| تنظیمات | `Preferences` (داخل هسته) |
-| انکودر و کلید | کد داخلی: ماشین حالت و Debounce با `millis()` |
-
-## اتصالات
-
-| قطعه | پایه قطعه | مقصد |
-|---|---|---|
-| OLED | VCC / GND / SDA / SCL | 3V3 / GND / GPIO21 / GPIO22 |
-| RDA5807M | VCC / GND / SDA / SCL | **3V3** / GND / GPIO21 / GPIO22 |
-| RDA5807M | ANT | سیم حدود 75 سانتی‌متر |
-| RDA5807M | LOUT / GND | ورودی L و GND ورودی PAM8403 |
-| PAM8403 | 5V / GND | VIN (تغذیه USB) / GND |
-| PAM8403 | L+ / L- | دو سر بلندگو |
-| KY-040 | + / GND | **3V3** / GND |
-| KY-040 | CLK / DT / SW | GPIO32 / GPIO33 / GPIO27 |
-| کلید MENU / FAV / SCAN | یک سر | GPIO13 / GPIO14 / GPIO4 (سر دیگر GND) |
-
-## نکات سخت‌افزاری
-
-- **RDA5807M فقط 2.7 تا 3.3 ولت** تحمل می‌کند.
-- خروجی PAM8403 پل (BTL) است: هیچ سر بلندگو را به GND وصل نکنید و دو کانال را موازی نکنید.
-- برای یک بلندگو، RDA5807M در حالت Mono تنظیم می‌شود و فقط LOUT استفاده می‌شود.
-- اگر ماژول آمپلی‌فایر خازن ورودی ندارد، یک خازن 1µF سری در ورودی بگذارید.
-- بهره PAM8403 زیاد است؛ احتمال اعوجاج در صدای بالا وجود دارد. سقف صدا در نرم‌افزار تنظیم می‌شود.
-- خازن 470 تا 1000µF کنار تغذیه PAM8403 و سیم‌های تغذیه جداگانه، نویز و ریست را کم می‌کند.
-- KY-040 مقاومت Pull-up دارد؛ با تغذیه 5V به ESP32 آسیب می‌رساند.
-
-## امکان‌سنجی
-
-| قابلیت | وضعیت |
-|---|---|
-| دریافت FM، Seek | دارد |
-| کنترل صدا | نرم‌افزاری، 16 پله |
-| قدرت سیگنال | RSSI از 0 تا 127؛ مقدار نسبی است، نه dBm |
-| RDS | تراشه پشتیبانی می‌کند؛ وابسته به ارسال ایستگاه |
-| Bluetooth Audio | ESP32-WROOM-32 دارد؛ مسیر صدا و سوئیچ ورودی جداگانه لازم است |
-
-## کنترل‌ها (پیشنهادی)
-
-| ورودی | فشار کوتاه | نگه‌داشتن |
-|---|---|---|
-| چرخش انکودر | فرکانس / صدا / منو | |
-| دکمه انکودر | تعویض حالت فرکانس و صدا / انتخاب | بازگشت |
-| MENU | منو | تنظیمات |
-| FAV | ایستگاه بعدی | ذخیره فرکانس فعلی |
-| SCAN | Seek | Auto Scan |
+| ESP32 runtime | PlatformIO espressif32, Arduino framework |
+| OLED | olikraus/U8g2 |
+| Settings | ESP32 Arduino Preferences |
+| I2C | ESP32 Arduino Wire |
+| Controls | Arduino GPIO and millis(); no extra library |
