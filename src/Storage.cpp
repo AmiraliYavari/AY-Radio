@@ -54,7 +54,8 @@ void Storage::scheduleSave(const RadioSettings& settings, uint32_t now) {
 }
 
 bool Storage::update(uint32_t now) {
-    if (!dirty_ || now - lastChangeAt_ < Config::STORAGE_SAVE_DELAY_MS) {
+    if (!available_ || !dirty_ ||
+        now - lastChangeAt_ < Config::STORAGE_SAVE_DELAY_MS) {
         return false;
     }
     return saveNow();
@@ -80,5 +81,9 @@ bool Storage::saveNow() {
     }
 
     dirty_ = !success;
+    if (!success) {
+        // Retry after a delay instead of hammering NVS on every loop iteration.
+        lastChangeAt_ = millis();
+    }
     return success;
 }
