@@ -49,7 +49,7 @@ Bluetooth is not enabled in the default build. It requires:
 | Bluetooth I2S BCLK | 26 |
 | Bluetooth I2S WS/LRCLK | 25 |
 | Bluetooth I2S DATA OUT | 19 |
-| Audio mux select | 18 |
+| Audio mux select | 18 (LOW=FM, HIGH=Bluetooth) |
 
 ### Signal routing
 
