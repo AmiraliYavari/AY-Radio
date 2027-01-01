@@ -51,7 +51,7 @@ bool Clock::format(char* target, size_t capacity) const {
         return false;
     }
 
-    return std::strftime(target, capacity, "%H:%M", &local) > 0;
+    return strftime(target, capacity, "%H:%M", &local) > 0;
 }
 
 void Clock::setAlarm(
